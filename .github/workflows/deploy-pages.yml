@@ -8,14 +8,16 @@ on:
 permissions:
     contents: write
 
-concurrency:
-    group: pages
-    cancel-in-progress: true
-
+# gh-pages holds two sites: the root is this branch (/st/), st2/ is the xcratch-st2 branch.
+# Each workflow builds on its own and then, one at a time (group pages-deploy, shared with
+# the xcratch-st2 workflow), puts its build next to the other site's current files.
 jobs:
-    build-deploy:
+    build:
         # ubuntu-latest became 26.04, where the pinned Playwright cannot install chromium (npm ci fails)
         runs-on: ubuntu-24.04
+        concurrency:
+            group: pages-build-${{ github.ref_name }}
+            cancel-in-progress: true
         env:
             NODE_OPTIONS: --max-old-space-size=4000
         steps:
@@ -46,11 +48,44 @@ jobs:
               run: npm run preload
             - name: Build packages
               run: npm run build
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: editor
+                  path: packages/scratch-gui/build
+                  retention-days: 1
+                  include-hidden-files: true
+
+    deploy:
+        needs: build
+        runs-on: ubuntu-24.04
+        concurrency:
+            group: pages-deploy
+            cancel-in-progress: false
+        steps:
+            - uses: actions/download-artifact@v4
+              with:
+                  name: editor
+                  path: site
+            - name: Check out the current site
+              uses: actions/checkout@v4
+              with:
+                  ref: gh-pages
+                  path: current
+            # Do not remove: without this step the /st2/ site disappears on every deploy of this branch
+            - name: Keep st2/ (the xcratch-st2 branch) of the current site
+              run: |
+                  test -f site/index.html
+                  rm -rf site/st2
+                  if [ -d current/st2 ]; then
+                    cp -R current/st2 site/st2
+                    test -f site/st2/index.html
+                  fi
+                  rm -rf current
             - name: Deploy to gh-pages branch
               uses: peaceiris/actions-gh-pages@v4
               with:
                   github_token: ${{ secrets.GITHUB_TOKEN }}
-                  publish_dir: ./packages/scratch-gui/build
+                  publish_dir: ./site
                   # 独自ドメイン（Route 53 で CNAME → tfabworks.github.io を設定済み）。この行を消すとドメイン設定が解除されるので注意
                   cname: xcratch-st.699.jp
                   # keep gh-pages as a single commit: the ~30 MB build per deploy was bloating the repo
